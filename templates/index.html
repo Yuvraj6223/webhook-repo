@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GitHub Activity Tracker</title>
+    <meta name="description" content="Real-time GitHub webhook activity feed — tracks pushes, pull requests, and merges.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <!-- ── Header ────────────────────────────────────── -->
+        <header>
+            <span class="header-icon" aria-hidden="true">⚡</span>
+            <h1>GitHub Activity Tracker</h1>
+            <p>Real-time webhook event feed</p>
+        </header>
+
+        <!-- ── Status Bar ────────────────────────────────── -->
+        <div class="status-bar">
+            <div class="status-left">
+                <div class="live-indicator" id="live-indicator">
+                    <span class="live-dot"></span>
+                    <span>Live</span>
+                </div>
+                <div class="event-count" id="event-count">
+                    <span>0</span> events
+                </div>
+            </div>
+            <div class="status-right" id="last-updated">
+                Updated just now
+            </div>
+        </div>
+
+        <!-- ── Main Content ──────────────────────────────── -->
+        <main>
+            <div class="events-container">
+                <!-- Stale data banner (shown on poll failure) -->
+                <div class="stale-banner" id="stale-banner">
+                    ⚠️ Could not refresh — showing last successful data
+                </div>
+
+                <div id="loading" class="loading">
+                    <div class="spinner"></div>
+                    <span>Loading events…</span>
+                </div>
+
+                <div id="events-list" class="events-list" style="display: none;">
+                    <!-- Events populated by JS -->
+                </div>
+
+                <div id="error" class="error" style="display: none;">
+                    <p>Failed to load events. Please try again.</p>
+                    <button onclick="fetchEvents()">Retry</button>
+                </div>
+            </div>
+        </main>
+
+        <!-- ── Footer ────────────────────────────────────── -->
+        <footer>
+            <p>Polling every <strong>15 s</strong> · Last updated: <span id="footer-time">—</span></p>
+        </footer>
+    </div>
+
+    <script>
+        // ── State ──────────────────────────────────────────
+        let lastFetchedData = [];
+
+        // ── Helpers ────────────────────────────────────────
+        const ICONS  = { PUSH: '📤', PULL_REQUEST: '🔀', MERGE: '✅' };
+        const LABELS = { PUSH: 'Push', PULL_REQUEST: 'Pull Request', MERGE: 'Merge' };
+        const CLASSES = {
+            PUSH: 'event-push',
+            PULL_REQUEST: 'event-pull-request',
+            MERGE: 'event-merge'
+        };
+
+        function formatMessage(e) {
+            switch (e.action) {
+                case 'PUSH':
+                    return `<strong>${esc(e.author)}</strong> pushed to <strong>${esc(e.to_branch)}</strong>`;
+                case 'PULL_REQUEST':
+                    return `<strong>${esc(e.author)}</strong> submitted a pull request from <strong>${esc(e.from_branch)}</strong> to <strong>${esc(e.to_branch)}</strong>`;
+                case 'MERGE':
+                    return `<strong>${esc(e.author)}</strong> merged branch <strong>${esc(e.from_branch)}</strong> to <strong>${esc(e.to_branch)}</strong>`;
+                default:
+                    return `${esc(e.action)} event by <strong>${esc(e.author)}</strong>`;
+            }
+        }
+
+        function esc(str) {
+            const el = document.createElement('span');
+            el.textContent = str;
+            return el.innerHTML;
+        }
+
+        // ── Render ─────────────────────────────────────────
+        function renderEvents(events) {
+            const listEl   = document.getElementById('events-list');
+            const loadEl   = document.getElementById('loading');
+            const errorEl  = document.getElementById('error');
+            const countEl  = document.getElementById('event-count');
+
+            if (!Array.isArray(events)) {
+                errorEl.style.display = 'block';
+                loadEl.style.display  = 'none';
+                listEl.style.display  = 'none';
+                return;
+            }
+
+            loadEl.style.display  = 'none';
+            errorEl.style.display = 'none';
+            listEl.style.display  = 'flex';
+
+            // Update count
+            countEl.innerHTML = `<span>${events.length}</span> event${events.length !== 1 ? 's' : ''}`;
+
+            if (events.length === 0) {
+                listEl.innerHTML = `
+                    <div class="no-events">
+                        <span class="no-events-icon">📭</span>
+                        <h3>No events yet</h3>
+                        <p>Push commits, open pull requests, or merge branches in your GitHub repo — they'll appear here in real time.</p>
+                    </div>`;
+                return;
+            }
+
+            listEl.innerHTML = events.map(ev => `
+                <div class="event ${CLASSES[ev.action] || ''}">
+                    <div class="event-icon">${ICONS[ev.action] || '📝'}</div>
+                    <div class="event-content">
+                        <div class="event-header">
+                            <span class="event-badge">${LABELS[ev.action] || ev.action}</span>
+                        </div>
+                        <p class="event-message">${formatMessage(ev)}</p>
+                        <p class="event-timestamp">🕐 ${esc(ev.timestamp)}</p>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function updateTimestamp() {
+            const now = new Date().toLocaleTimeString();
+            document.getElementById('last-updated').textContent = `Updated ${now}`;
+            document.getElementById('footer-time').textContent = now;
+        }
+
+        // ── Polling ────────────────────────────────────────
+        async function fetchEvents() {
+            const staleBanner = document.getElementById('stale-banner');
+
+            try {
+                const res = await fetch('/events');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+                const events = await res.json();
+                lastFetchedData = events;
+
+                renderEvents(events);
+                updateTimestamp();
+
+                // Clear stale banner on success
+                staleBanner.classList.remove('visible');
+
+            } catch (err) {
+                console.error('Polling error:', err);
+
+                if (lastFetchedData.length > 0) {
+                    // Keep showing last good data + stale banner
+                    renderEvents(lastFetchedData);
+                    staleBanner.classList.add('visible');
+                } else {
+                    document.getElementById('loading').style.display = 'none';
+                    document.getElementById('error').style.display = 'block';
+                }
+            }
+        }
+
+        // ── Init ───────────────────────────────────────────
+        document.addEventListener('DOMContentLoaded', () => {
+            fetchEvents();
+            setInterval(fetchEvents, 15000);
+        });
+    </script>
+</body>
+</html>
